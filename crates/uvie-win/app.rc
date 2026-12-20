@@ -1,5 +1,9 @@
 #define RT_MANIFEST 24
 #define CREATEPROCESS_MANIFEST_RESOURCE_ID 1
 #define IDI_APP_ICON 101
+#define IDI_TRAY_V 102
+#define IDI_TRAY_E 103
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"
 IDI_APP_ICON ICON "assets/uvie.ico"
+IDI_TRAY_V ICON "assets/tray-v.ico"
+IDI_TRAY_E ICON "assets/tray-e.ico"

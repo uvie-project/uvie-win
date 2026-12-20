@@ -59,9 +59,31 @@ struct Shared {
     /// Tray window handle, needed to re-register the global hotkey when
     /// `Settings.hotkey` changes.
     tray_hwnd: HWND,
+    tray_vietnamese: bool,
 }
 
 impl Shared {
+    fn input_enabled(&self) -> bool {
+        self.settings.enabled && !self.settings.is_excluded(&self.foreground_exe)
+    }
+
+    fn vietnamese_active(&self) -> bool {
+        self.input_enabled()
+            && self.dispatcher.language == InputLanguage::Vietnamese
+            && !keyboard::active_layout_is_non_latin()
+    }
+
+    fn recall_language(&mut self) {
+        if self.settings.per_app_language {
+            if let Some(pref) = self.memory.recall(&self.foreground_exe) {
+                self.dispatcher.set_language(match pref {
+                    LanguagePref::Vietnamese => InputLanguage::Vietnamese,
+                    LanguagePref::English => InputLanguage::English,
+                });
+            }
+        }
+    }
+
     fn apply_engine_options(&mut self) {
         let s = &self.settings;
         self.dispatcher.session.apply_options(EngineOptions {
@@ -89,7 +111,15 @@ impl Shared {
         if let Some(new) = reload_json::<Settings>(&self.paths.settings, &mut self.settings_mtime) {
             let hotkey_changed = new.hotkey != self.settings.hotkey;
             let login_changed = new.launch_at_login != self.settings.launch_at_login;
+            let recall = new.per_app_language && !self.settings.per_app_language;
+            let was_enabled = self.input_enabled();
             self.settings = new;
+            if was_enabled != self.input_enabled() {
+                self.dispatcher.reset();
+            }
+            if recall {
+                self.recall_language();
+            }
             self.apply_engine_options();
             self.dispatcher.macro_enabled = self.settings.macro_enabled;
             self.dispatcher.auto_capitalize = self.settings.auto_capitalize;
@@ -104,6 +134,21 @@ impl Shared {
         {
             self.dispatcher.macros = macros;
         }
+    }
+}
+
+// Shell calls can pump messages. Do not hold the hook's RefCell borrow across them.
+fn sync_tray(shared: &RefCell<Shared>) {
+    let (hwnd, active) = {
+        let s = shared.borrow();
+        let active = s.vietnamese_active();
+        if active == s.tray_vietnamese {
+            return;
+        }
+        (s.tray_hwnd, active)
+    };
+    if tray::update_mode(hwnd, active).is_ok() {
+        shared.borrow_mut().tray_vietnamese = active;
     }
 }
 
@@ -153,6 +198,7 @@ impl App {
             settings_mtime: file_mtime(&paths.settings),
             macros_mtime: file_mtime(&paths.macros),
             tray_hwnd: HWND::default(),
+            tray_vietnamese: false,
             paths,
         }));
         shared.borrow_mut().apply_engine_options();
@@ -167,9 +213,7 @@ impl App {
             let self_focused = foreground_belongs_to_self();
             let ctx = Context {
                 language: None,
-                app_excluded: self_focused
-                    || s.settings.is_excluded(&s.foreground_exe)
-                    || !s.settings.enabled,
+                app_excluded: self_focused || !s.input_enabled(),
                 non_latin_layout: keyboard::active_layout_is_non_latin(),
             };
             let chromium = s.settings.is_chromium(&s.foreground_exe);
@@ -186,12 +230,28 @@ impl App {
         })?;
 
         // -- tray ----------------------------------------------------------
+        // Restore the foreground app's preference before the first NIM_ADD.
+        let own_exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "uvie-win.exe".to_string());
+        apply_foreground(
+            &mut shared.borrow_mut(),
+            foreground::foreground_exe(),
+            &own_exe,
+        );
         let shared_menu = Rc::clone(&shared);
         let hotkey = shared.borrow().settings.hotkey.clone();
-        let tray = TrayIcon::create(&hotkey, move |cmd| {
+        let active = shared.borrow().vietnamese_active();
+        let tray = TrayIcon::create(&hotkey, active, move |cmd| {
             let mut s = shared_menu.borrow_mut();
             match cmd {
                 tray::CMD_TOGGLE_LANGUAGE => {
+                    // A disabled IME or excluded app must not change the
+                    // remembered language behind an unchanged English icon.
+                    if !s.input_enabled() || keyboard::active_layout_is_non_latin() {
+                        return;
+                    }
                     let lang = match s.dispatcher.language {
                         InputLanguage::Vietnamese => InputLanguage::English,
                         InputLanguage::English => InputLanguage::Vietnamese,
@@ -205,7 +265,9 @@ impl App {
                         let exe = s.foreground_exe.clone();
                         s.memory.remember(&exe, pref);
                     }
-                    s.save();
+                    drop(s);
+                    sync_tray(&shared_menu);
+                    shared_menu.borrow().save();
                 }
                 tray::CMD_OPEN_SETTINGS => {
                     crate::ui::open_settings();
@@ -213,21 +275,19 @@ impl App {
                 tray::CMD_QUIT => unsafe {
                     windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
                 },
-                tray::CMD_SYNC_SETTINGS => s.reload_changed(),
+                tray::CMD_SYNC_SETTINGS => {
+                    s.reload_changed();
+                    drop(s);
+                    // Also catch layout switches within the same app.
+                    sync_tray(&shared_menu);
+                }
                 _ => {}
             }
         })?;
         shared.borrow_mut().tray_hwnd = tray.hwnd();
+        shared.borrow_mut().tray_vietnamese = active;
 
         // -- foreground-app watcher -----------------------------------------
-        // Our own exe name, so the focus watcher can ignore the tray
-        // window stealing foreground (it would otherwise attribute
-        // language toggles to uvie-win.exe).
-        let own_exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "uvie-win.exe".to_string());
-
         let shared_focus = Rc::clone(&shared);
         let own_exe_watcher = own_exe.clone();
         // Non-fatal: a failed WinEvent hook only loses exclusion lists,
@@ -235,16 +295,15 @@ impl App {
         // still works.
         let focus = FocusWatcher::install(move |exe| {
             apply_foreground(&mut shared_focus.borrow_mut(), exe, &own_exe_watcher);
+            sync_tray(&shared_focus);
         })
         .ok();
 
-        // Seed the foreground app: the WinEvent hook only fires on focus
-        // *changes*, so without this the app frontmost at launch stays
-        // unclassified (no exclusion, no per-app language recall, no
-        // Chromium workaround) until the first window switch.
+        // Catch focus changes between the initial seed and hook installation.
         {
             let exe = foreground::foreground_exe();
             apply_foreground(&mut shared.borrow_mut(), exe, &own_exe);
+            sync_tray(&shared);
         }
 
         // -- pointer hook ---------------------------------------------------
@@ -289,16 +348,7 @@ fn apply_foreground(s: &mut Shared, exe: String, own_exe: &str) {
     // BEFORE restoring the per-app language.
     let app = s.foreground_exe.clone();
     s.dispatcher.on_app_switch(&app);
-    if s.settings.per_app_language {
-        let exe = s.foreground_exe.clone();
-        if let Some(pref) = s.memory.recall(&exe) {
-            let lang = match pref {
-                LanguagePref::Vietnamese => InputLanguage::Vietnamese,
-                LanguagePref::English => InputLanguage::English,
-            };
-            s.dispatcher.set_language(lang);
-        }
-    }
+    s.recall_language();
 }
 
 /// True when the foreground window belongs to this process — used to keep

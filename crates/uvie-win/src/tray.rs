@@ -11,34 +11,61 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, SetTimer, TrackPopupMenu, CW_USEDEFAULT, HICON, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE,
+    GetCursorPos, GetSystemMetrics, KillTimer, LoadImageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetForegroundWindow, SetTimer, TrackPopupMenu, CW_USEDEFAULT, HICON,
+    IMAGE_ICON, LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
 };
 
-/// App icon resource id (app.rc: `IDI_APP_ICON ICON "assets/uvie.ico"`).
-const IDI_APP_ICON: u16 = 101;
+// Resource 101 remains the executable's branded icon.
+const IDI_TRAY_V: usize = 102;
+const IDI_TRAY_E: usize = 103;
 
-/// Loads the embedded org-avatar icon; falls back to the stock app icon.
-fn app_icon(hinst: HINSTANCE) -> HICON {
-    unsafe {
-        LoadIconW(
-            Some(hinst),
-            PCWSTR::from_raw(IDI_APP_ICON as usize as *const u16),
-        )
-        .or_else(|_| LoadIconW(None, IDI_APPLICATION))
-        .unwrap_or_default()
+fn mode_data(hwnd: HWND, vietnamese: bool) -> windows::core::Result<NOTIFYICONDATAW> {
+    let (id, tip) = if vietnamese {
+        (IDI_TRAY_V, "UVie - Vietnamese")
+    } else {
+        (IDI_TRAY_E, "UVie - English")
+    };
+    // LR_SHARED keeps the two resource handles system-owned across toggles.
+    let icon = unsafe {
+        LoadImageW(
+            Some(GetModuleHandleW(None)?.into()),
+            PCWSTR::from_raw(id as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        )?
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAYICON,
+        hIcon: HICON(icon.0),
+        ..Default::default()
+    };
+    for (dst, c) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *dst = c;
     }
+    Ok(data)
+}
+
+pub fn update_mode(hwnd: HWND, vietnamese: bool) -> windows::core::Result<()> {
+    let data = mode_data(hwnd, vietnamese)?;
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data).ok() }
 }
 
 /// Menu item ids (WM_COMMAND wParam).
@@ -52,9 +79,6 @@ pub const CMD_SYNC_SETTINGS: usize = 4;
 
 /// Timer id for the settings/macro file poll.
 const TIMER_SETTINGS: usize = 1;
-/// One-shot timer used to tell a single tray click apart from the first
-/// half of a double-click.
-const TIMER_CLICK: usize = 2;
 
 /// Tray callback message id (NOTIFYICONDATAW::uCallbackMessage).
 const WM_TRAYICON: u32 = WM_USER + 0x55;
@@ -99,6 +123,7 @@ impl TrayIcon {
     /// receives one of the `CMD_*` constants.
     pub fn create(
         hotkey: &Hotkey,
+        vietnamese: bool,
         on_menu: impl FnMut(usize) + 'static,
     ) -> windows::core::Result<Self> {
         MENU_HANDLER.with(|h| *h.borrow_mut() = Some(Box::new(on_menu)));
@@ -131,22 +156,7 @@ impl TrayIcon {
             )?
         };
 
-        let mut tip = [0u16; 128];
-        let text = "UVie for Windows — Vietnamese input (Telex)";
-        for (i, c) in text.encode_utf16().enumerate() {
-            tip[i] = c;
-        }
-
-        let mut data = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: WM_TRAYICON,
-            szTip: tip,
-            ..Default::default()
-        };
-        data.hIcon = app_icon(hinst.into());
+        let data = mode_data(hwnd, vietnamese)?;
         unsafe {
             Shell_NotifyIconW(NIM_ADD, &data).ok()?;
             // Global Vi/En toggle — the binding from Settings.hotkey.
@@ -197,11 +207,20 @@ impl Drop for TrayIcon {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE);
             let _ = KillTimer(Some(self.hwnd), TIMER_SETTINGS);
-            let _ = KillTimer(Some(self.hwnd), TIMER_CLICK);
             let _ = DestroyWindow(self.hwnd);
         }
         MENU_HANDLER.with(|h| *h.borrow_mut() = None);
     }
+}
+
+fn dispatch(cmd: usize) {
+    MENU_HANDLER.with(|h| {
+        if let Ok(mut g) = h.try_borrow_mut() {
+            if let Some(f) = g.as_mut() {
+                f(cmd);
+            }
+        }
+    });
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -214,77 +233,31 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAYICON => {
             match lparam.0 as u32 {
                 WM_RBUTTONUP => show_menu(hwnd),
-                // Single click toggles Vi/En like EVKey. Wait one
-                // double-click interval so double-click can keep its
-                // existing Settings action without toggling twice first.
+                WM_LBUTTONDOWN => SUPPRESS_TRAY_CLICK_UP.set(false),
+                // Act on the first release, without a double-click delay.
                 WM_LBUTTONUP => {
-                    let skip = SUPPRESS_TRAY_CLICK_UP.with(|s| s.replace(false));
-                    if !skip {
-                        unsafe {
-                            let _ = SetTimer(Some(hwnd), TIMER_CLICK, GetDoubleClickTime(), None);
-                        }
+                    if !SUPPRESS_TRAY_CLICK_UP.replace(false) {
+                        dispatch(CMD_TOGGLE_LANGUAGE);
                     }
                 }
-                // Double-click opens the settings window.
                 WM_LBUTTONDBLCLK => {
-                    SUPPRESS_TRAY_CLICK_UP.with(|s| s.set(true));
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_CLICK);
-                    }
-                    MENU_HANDLER.with(|h| {
-                        if let Ok(mut g) = h.try_borrow_mut() {
-                            if let Some(f) = g.as_mut() {
-                                f(CMD_OPEN_SETTINGS);
-                            }
-                        }
-                    })
+                    SUPPRESS_TRAY_CLICK_UP.set(true);
+                    dispatch(CMD_OPEN_SETTINGS);
                 }
                 _ => {}
             }
             LRESULT(0)
         }
-        WM_HOTKEY => {
-            MENU_HANDLER.with(|h| {
-                if let Ok(mut g) = h.try_borrow_mut() {
-                    if let Some(f) = g.as_mut() {
-                        f(CMD_TOGGLE_LANGUAGE);
-                    }
-                }
-            });
+        WM_HOTKEY if wparam.0 == HOTKEY_TOGGLE as usize => {
+            dispatch(CMD_TOGGLE_LANGUAGE);
             LRESULT(0)
         }
-        WM_TIMER => {
-            if wparam.0 == TIMER_SETTINGS {
-                MENU_HANDLER.with(|h| {
-                    if let Ok(mut g) = h.try_borrow_mut() {
-                        if let Some(f) = g.as_mut() {
-                            f(CMD_SYNC_SETTINGS);
-                        }
-                    }
-                });
-            } else if wparam.0 == TIMER_CLICK {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_CLICK);
-                }
-                MENU_HANDLER.with(|h| {
-                    if let Ok(mut g) = h.try_borrow_mut() {
-                        if let Some(f) = g.as_mut() {
-                            f(CMD_TOGGLE_LANGUAGE);
-                        }
-                    }
-                });
-            }
+        WM_TIMER if wparam.0 == TIMER_SETTINGS => {
+            dispatch(CMD_SYNC_SETTINGS);
             LRESULT(0)
         }
         WM_COMMAND => {
-            let id = wparam.0 & 0xFFFF;
-            MENU_HANDLER.with(|h| {
-                if let Ok(mut g) = h.try_borrow_mut() {
-                    if let Some(f) = g.as_mut() {
-                        f(id);
-                    }
-                }
-            });
+            dispatch(wparam.0 & 0xFFFF);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -333,6 +306,32 @@ unsafe fn show_menu(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_release_toggles_immediately_and_double_click_does_not_repeat() {
+        use std::rc::Rc;
+
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let log = commands.clone();
+        MENU_HANDLER.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |cmd| log.borrow_mut().push(cmd)));
+        });
+        let click = |msg: u32| unsafe {
+            wnd_proc(
+                HWND::default(),
+                WM_TRAYICON,
+                WPARAM(1),
+                LPARAM(msg as isize),
+            )
+        };
+        click(WM_LBUTTONDOWN);
+        click(WM_LBUTTONUP);
+        assert_eq!(*commands.borrow(), [CMD_TOGGLE_LANGUAGE]);
+        click(WM_LBUTTONDBLCLK);
+        click(WM_LBUTTONUP);
+        assert_eq!(*commands.borrow(), [CMD_TOGGLE_LANGUAGE, CMD_OPEN_SETTINGS]);
+        MENU_HANDLER.with(|h| *h.borrow_mut() = None);
+    }
 
     #[test]
     fn hotkey_modifiers_always_sets_norepeat() {

@@ -54,8 +54,8 @@ The engine and the shared host layer are pinned together (same uvie-rs
 tag):
 
 ```toml
-uvie      = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.8" }
-uvie-host = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.8" }
+uvie      = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.9" }
+uvie-host = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.9" }
 ```
 
 `uvie` is the Vietnamese engine; `uvie-host` is the platform-neutral
@@ -94,7 +94,11 @@ Produces `dist\uvie-win-<version>-x64-setup.exe` - a per-user installer
 ./target/release/uvie-win.exe
 ```
 
-A tray icon appears. Type Telex (e.g. `vieetj` → `việt`) anywhere.
+The tray shows **V** for Vietnamese or **E** for English passthrough.
+Click once to switch immediately. A double-click switches once and opens
+Settings. Disabled input, excluded apps and
+non-Latin layouts stay on **E** without changing the saved preference.
+Type Telex (e.g. `vieetj` → `việt`) in Vietnamese mode.
 Right-click the tray icon to toggle Vi/En, open settings, or quit - or
 press `Ctrl+Shift+Z` anywhere to toggle Vi/En.
 
