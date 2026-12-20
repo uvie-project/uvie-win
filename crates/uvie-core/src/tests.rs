@@ -301,7 +301,6 @@ fn engine_vni_backspace_and_retype() {
 }
 
 #[test]
-#[ignore = "requires a release containing uvie-rs 1f9d96e"]
 fn engine_vni_tone_before_circumflex() {
     let mut d = dispatcher();
     d.session.set_input_method(InputMethod::Vni);
@@ -309,7 +308,6 @@ fn engine_vni_tone_before_circumflex() {
 }
 
 #[test]
-#[ignore = "requires a release containing uvie-rs 1f9d96e"]
 fn engine_vni_tone_before_horn() {
     let mut d = dispatcher();
     d.session.set_input_method(InputMethod::Vni);
