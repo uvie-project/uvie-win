@@ -36,7 +36,7 @@ export component MacroPane inherits Pane {
             spacing: 8px;
             Text {
                 text: "Viết tắt";
-                width: 140px;
+                width: 110px;
                 font-size: 11px;
                 color: UITheme.secondary;
             }
@@ -68,7 +68,7 @@ export component MacroPane inherits Pane {
                 spacing: 8px;
                 Text {
                     text: m.trigger;
-                    width: 140px;
+                    width: 110px;
                     font-size: 12px;
                     color: Palette.foreground;
                     vertical-alignment: center;
@@ -83,7 +83,8 @@ export component MacroPane inherits Pane {
                     overflow: elide;
                 }
                 GhostButton {
-                    text: "✕";
+                    text: "Xoá";
+                    label: self.text + " " + m.trigger;
                     clicked => root.remove-macro(m.trigger);
                 }
             }
@@ -98,11 +99,13 @@ export component MacroPane inherits Pane {
             padding-bottom: 12px;
             spacing: 8px;
             trig := LineEdit {
-                placeholder-text: "Viết tắt (vd: sg)";
-                width: 140px;
+                accessible-label: "Viết tắt";
+                placeholder-text: "vd: sg";
+                width: 110px;
             }
             repl := LineEdit {
-                placeholder-text: "Văn bản thay thế (vd: Sài Gòn)";
+                accessible-label: "Văn bản thay thế";
+                placeholder-text: "vd: Sài Gòn";
                 horizontal-stretch: 1;
                 accepted => {
                     if (trig.text != "" && self.text != "") {
@@ -113,7 +116,8 @@ export component MacroPane inherits Pane {
                 }
             }
             Button {
-                text: "＋ Thêm macro";
+                text: "Thêm macro";
+                enabled: trig.text != "" && repl.text != "";
                 clicked => {
                     if (trig.text != "" && repl.text != "") {
                         root.add-macro(trig.text, repl.text);

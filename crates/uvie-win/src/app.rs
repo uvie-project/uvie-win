@@ -206,7 +206,10 @@ impl App {
         // -- keyboard hook -------------------------------------------------
         let shared_key = Rc::clone(&shared);
         let hook = KeyboardHook::install(move |key: KeyEvent| {
-            let mut s = shared_key.borrow_mut();
+            // Windows can dispatch a hook while a tray action pumps messages.
+            let Ok(mut s) = shared_key.try_borrow_mut() else {
+                return false;
+            };
             // Never process keys destined for our own windows (settings,
             // dialogs, tray menus) — otherwise Telex marks would rewrite
             // what the user types into UVie's own UI.
@@ -217,16 +220,19 @@ impl App {
                 non_latin_layout: keyboard::active_layout_is_non_latin(),
             };
             let chromium = s.settings.is_chromium(&s.foreground_exe);
-            match s.dispatcher.handle(key, &ctx) {
-                Dispatch::Pass(plan) => {
-                    inject::inject(&plan, chromium);
-                    false
-                }
-                Dispatch::Consume(plan) => {
-                    inject::inject(&plan, chromium);
-                    true
-                }
+            let dispatch = s.dispatcher.handle(key, &ctx);
+            drop(s);
+            let (plan, consume) = match dispatch {
+                Dispatch::Pass(plan) => (plan, false),
+                Dispatch::Consume(plan) => (plan, true),
+            };
+            let delivery = inject::inject(&plan, chromium);
+            if delivery != inject::Delivery::Complete {
+                // Never rewrite a word the application did not receive.
+                // Only replay the physical key if no replacement was sent.
+                shared_key.borrow_mut().dispatcher.reset();
             }
+            consume && delivery != inject::Delivery::Blocked
         })?;
 
         // -- tray ----------------------------------------------------------
@@ -270,6 +276,7 @@ impl App {
                     shared_menu.borrow().save();
                 }
                 tray::CMD_OPEN_SETTINGS => {
+                    drop(s);
                     crate::ui::open_settings();
                 }
                 tray::CMD_QUIT => unsafe {

@@ -100,7 +100,14 @@ Settings. Disabled input, excluded apps and
 non-Latin layouts stay on **E** without changing the saved preference.
 Type Telex (e.g. `vieetj` → `việt`) in Vietnamese mode.
 Right-click the tray icon to toggle Vi/En, open settings, or quit - or
-press `Ctrl+Shift+Z` anywhere to toggle Vi/En.
+press `Ctrl+Shift+Z` (default) to toggle Vi/En. Change the shortcut in
+the General pane. If another app already uses the new shortcut, UVie
+keeps the previous registration for the current session and notifies you.
+
+Launch at login uses `--background` to start only the tray and input
+service. The settings UI loads on demand. Use the same flag for a
+tray-only launch of the portable executable. Launching UVie again without
+the flag opens Settings in the running instance.
 
 ## Known limitations
 

@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 
 use uvie_core::settings::Hotkey;
+use uvie_core::KeyEvent;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -15,16 +16,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, GetSystemMetrics, KillTimer, LoadImageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, SetTimer, TrackPopupMenu, CW_USEDEFAULT, HICON,
-    IMAGE_ICON, LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    FindWindowW, GetCursorPos, GetSystemMetrics, KillTimer, LoadImageW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, TrackPopupMenu,
+    CW_USEDEFAULT, HICON, IMAGE_ICON, LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE,
 };
 
 // Resource 101 remains the executable's branded icon.
@@ -33,9 +35,9 @@ const IDI_TRAY_E: usize = 103;
 
 fn mode_data(hwnd: HWND, vietnamese: bool) -> windows::core::Result<NOTIFYICONDATAW> {
     let (id, tip) = if vietnamese {
-        (IDI_TRAY_V, "UVie - Vietnamese")
+        (IDI_TRAY_V, "UVie - Tiếng Việt")
     } else {
-        (IDI_TRAY_E, "UVie - English")
+        (IDI_TRAY_E, "UVie - Tiếng Anh")
     };
     // LR_SHARED keeps the two resource handles system-owned across toggles.
     let icon = unsafe {
@@ -85,8 +87,17 @@ const WM_TRAYICON: u32 = WM_USER + 0x55;
 
 const WINDOW_CLASS: PCWSTR = w!("UVieWinTrayWindow");
 
-/// RegisterHotKey id for the global Vi/En toggle.
-const HOTKEY_TOGGLE: i32 = 1;
+const WM_HOTKEY_UNAVAILABLE: u32 = WM_USER + 0x56;
+
+/// An explicit launch after sign-in should open the resident copy's
+/// settings, not install another hook or exit without any visible effect.
+pub fn request_settings() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(WINDOW_CLASS, None) {
+            let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(CMD_OPEN_SETTINGS), LPARAM(0));
+        }
+    }
+}
 
 /// `Settings.hotkey` (Ctrl/Alt/Shift + VK) → RegisterHotKey modifier flags.
 /// MOD_NOREPEAT keeps a held chord from toggling on every key repeat.
@@ -108,6 +119,7 @@ type MenuHandler = RefCell<Option<Box<dyn FnMut(usize)>>>;
 
 thread_local! {
     static MENU_HANDLER: MenuHandler = const { RefCell::new(None) };
+    static ACTIVE_HOTKEY: RefCell<Option<(i32, Hotkey)>> = const { RefCell::new(None) };
     /// The up event immediately following WM_LBUTTONDBLCLK is the second
     /// half of that double-click, not a new single click.
     static SUPPRESS_TRAY_CLICK_UP: Cell<bool> = const { Cell::new(false) };
@@ -159,14 +171,7 @@ impl TrayIcon {
         let data = mode_data(hwnd, vietnamese)?;
         unsafe {
             Shell_NotifyIconW(NIM_ADD, &data).ok()?;
-            // Global Vi/En toggle — the binding from Settings.hotkey.
-            // WM_HOTKEY is delivered to this window's proc.
-            let _ = RegisterHotKey(
-                Some(hwnd),
-                HOTKEY_TOGGLE,
-                hotkey_modifiers(hotkey),
-                hotkey.vk,
-            );
+            update_hotkey(hwnd, hotkey);
             // Poll the settings/macro files once a second: the settings
             // window writes them in-process, and this is how the engine
             // side learns about changes (cheaper than directory watching).
@@ -182,17 +187,38 @@ impl TrayIcon {
     }
 }
 
-/// Re-register the Vi/En toggle hotkey after the binding changed.
+/// Match the registered binding, not a requested shortcut that conflicted.
+pub fn matches_hotkey(vk: u32, key: &KeyEvent) -> bool {
+    ACTIVE_HOTKEY.with(|slot| {
+        slot.try_borrow().is_ok_and(|active| {
+            active.as_ref().is_some_and(|(_, h)| {
+                h.vk == vk
+                    && !key.win
+                    && h.ctrl == key.ctrl
+                    && h.alt == key.alt
+                    && h.shift == key.shift
+            })
+        })
+    })
+}
+
+/// Reserve the new shortcut before releasing the old one. A conflict with
+/// another app must not silently leave the user without a working toggle.
 pub fn update_hotkey(hwnd: HWND, hotkey: &Hotkey) {
-    unsafe {
-        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TOGGLE);
-        let _ = RegisterHotKey(
-            Some(hwnd),
-            HOTKEY_TOGGLE,
-            hotkey_modifiers(hotkey),
-            hotkey.vk,
-        );
-    }
+    ACTIVE_HOTKEY.with_borrow_mut(|active| unsafe {
+        if active.as_ref().is_some_and(|(_, h)| h == hotkey) {
+            return;
+        }
+        let id = if matches!(active, Some((1, _))) { 2 } else { 1 };
+        if RegisterHotKey(Some(hwnd), id, hotkey_modifiers(hotkey), hotkey.vk).is_err() {
+            // Defer the shell call until the settings borrow has ended.
+            let _ = PostMessageW(Some(hwnd), WM_HOTKEY_UNAVAILABLE, WPARAM(0), LPARAM(0));
+            return;
+        }
+        if let Some((old_id, _)) = active.replace((id, hotkey.clone())) {
+            let _ = UnregisterHotKey(Some(hwnd), old_id);
+        }
+    });
 }
 
 impl Drop for TrayIcon {
@@ -205,7 +231,9 @@ impl Drop for TrayIcon {
         };
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
-            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE);
+            if let Some((id, _)) = ACTIVE_HOTKEY.take() {
+                let _ = UnregisterHotKey(Some(self.hwnd), id);
+            }
             let _ = KillTimer(Some(self.hwnd), TIMER_SETTINGS);
             let _ = DestroyWindow(self.hwnd);
         }
@@ -248,8 +276,31 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_HOTKEY if wparam.0 == HOTKEY_TOGGLE as usize => {
-            dispatch(CMD_TOGGLE_LANGUAGE);
+        WM_HOTKEY => {
+            let active = ACTIVE_HOTKEY
+                .with_borrow(|h| h.as_ref().is_some_and(|(id, _)| *id as usize == wparam.0));
+            if active {
+                dispatch(CMD_TOGGLE_LANGUAGE);
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY_UNAVAILABLE => {
+            let mut data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                uFlags: NIF_INFO,
+                ..Default::default()
+            };
+            let title = "UVie - Phím tắt không khả dụng";
+            let message = "Hãy mở Cài đặt và chọn phím tắt khác để chuyển ngôn ngữ.";
+            for (dst, c) in data.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
+                *dst = c;
+            }
+            for (dst, c) in data.szInfo.iter_mut().zip(message.encode_utf16()) {
+                *dst = c;
+            }
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_SETTINGS => {
@@ -277,12 +328,12 @@ unsafe fn show_menu(hwnd: HWND) {
         menu,
         MF_STRING,
         CMD_TOGGLE_LANGUAGE,
-        w!("Vietnamese / English"),
+        w!("Chuyển tiếng Việt / tiếng Anh"),
     );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, w!("Settings…"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, w!("Cài đặt…"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Thoát"));
 
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);

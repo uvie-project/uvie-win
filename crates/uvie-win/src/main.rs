@@ -25,12 +25,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 fn main() -> windows::core::Result<()> {
+    let background = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == startup::BACKGROUND_ARG);
     // Single instance per session: a second copy would double-process
     // every keystroke (two LL hooks feeding one engine, double-injected
     // output). A failed mutex means nothing is known — run unguarded
     // rather than refuse to start.
     let _instance = match unsafe { CreateMutexW(None, true, w!("Local\\UVieWin.SingleInstance")) } {
-        Ok(_) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => return Ok(()),
+        Ok(_) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => {
+            if !background {
+                tray::request_settings();
+            }
+            return Ok(());
+        }
         Ok(h) => h,
         Err(_) => HANDLE::default(),
     };
@@ -38,9 +46,11 @@ fn main() -> windows::core::Result<()> {
     let app = app::App::new()?;
     app.sync_launch_at_login();
 
-    // Open the settings window on launch — same UX as OpenKey, and gives
-    // immediate visual feedback when started from Explorer or login.
-    ui::open_settings();
+    // Login needs only the hook and tray. Defer Slint and the renderer until
+    // the first settings request, but keep the window on an explicit launch.
+    if !background {
+        ui::open_settings();
+    }
 
     // Standard Win32 message loop — the keyboard hook, tray window, and
     // WinEvent hook all deliver on this thread. GetMessageW returns -1 on

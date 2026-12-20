@@ -27,7 +27,7 @@ export global UIGlyph {
 }
 
 export global UITheme {
-    out property <color> secondary: Palette.foreground.with-alpha(0.55);
+    out property <color> secondary: Palette.foreground.with-alpha(0.68);
     out property <color> divider: Palette.foreground.with-alpha(0.07);
     out property <brush> accent-tint: Palette.accent-background.with-alpha(0.12);
     out property <brush> hover: Palette.foreground.with-alpha(0.06);
@@ -126,6 +126,7 @@ export component ToggleRow inherits Rectangle {
         }
 
         Switch {
+            accessible-label: root.title;
             checked <=> root.checked;
             toggled => root.toggled(self.checked);
         }
@@ -171,6 +172,8 @@ export component ComboRow inherits Rectangle {
         }
 
         ComboBox {
+            accessible-label: root.title;
+            width: 172px;
             model: root.options;
             current-index <=> root.index;
             changed current-index => root.selected(self.current-index);
@@ -276,6 +279,8 @@ export component NavItem inherits Rectangle {
 
     height: 36px;
     border-radius: 6px;
+    border-width: nav-focus.has-focus ? 1px : 0px;
+    border-color: Palette.accent-background;
     background: root.selected ? UITheme.accent-tint
         : (touch.has-hover ? UITheme.hover : transparent);
 
@@ -309,33 +314,68 @@ export component NavItem inherits Rectangle {
         }
     }
 
+    nav-focus := FocusScope {
+        accessible-role: tab;
+        accessible-label: root.label;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.selected;
+        accessible-action-default => { root.clicked(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     touch := TouchArea {
-        clicked => root.clicked();
+        mouse-cursor: pointer;
+        clicked => { nav-focus.focus(); root.clicked(); }
     }
 }
 
-// Compact ghost icon button — per-row delete actions, quieter than a
-// full std Button.
+// Compact row actions and process choices share keyboard behavior.
 export component GhostButton inherits Rectangle {
     in property <string> text;
+    in property <string> label;
+    in property <bool> list-item;
     callback clicked;
 
-    width: 24px;
-    height: 24px;
+    horizontal-stretch: root.list-item ? 1 : 0;
+    min-width: 44px;
+    height: 28px;
     border-radius: 4px;
+    border-width: action-focus.has-focus ? 1px : 0px;
+    border-color: Palette.accent-background;
     background: ta.has-hover ? UITheme.hover : transparent;
 
     Text {
+        x: root.list-item ? 10px : 0px;
         text: root.text;
-        font-size: 11px;
-        color: ta.has-hover ? Palette.foreground : UITheme.secondary;
-        horizontal-alignment: center;
+        font-size: 12px;
+        color: root.list-item || ta.has-hover ? Palette.foreground : UITheme.secondary;
+        horizontal-alignment: root.list-item ? left : center;
         vertical-alignment: center;
-        width: 100%;
+        width: parent.width - 2 * self.x;
         height: 100%;
+        overflow: elide;
+        accessible-role: none;
     }
 
+    action-focus := FocusScope {
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-action-default => { root.clicked(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     ta := TouchArea {
+        mouse-cursor: pointer;
         clicked => root.clicked();
     }
 }
@@ -402,7 +442,8 @@ export component AppListSection inherits VerticalLayout {
                     overflow: elide;
                 }
                 GhostButton {
-                    text: "✕";
+                    text: "Xoá";
+                    label: self.text + " " + item;
                     clicked => root.remove(item);
                 }
             }
@@ -417,6 +458,7 @@ export component AppListSection inherits VerticalLayout {
             padding-bottom: 12px;
             spacing: 8px;
             entry := LineEdit {
+                accessible-label: root.title;
                 placeholder-text: root.placeholder;
                 horizontal-stretch: 1;
                 accepted => {
@@ -427,7 +469,8 @@ export component AppListSection inherits VerticalLayout {
                 }
             }
             Button {
-                text: "＋ Thêm…";
+                text: "Thêm";
+                enabled: entry.text != "";
                 clicked => {
                     if (entry.text != "") {
                         root.add(entry.text);
@@ -436,7 +479,8 @@ export component AppListSection inherits VerticalLayout {
                 }
             }
             Button {
-                text: "Reset mặc định";
+                text: "Đặt lại";
+                accessible-label: self.text + " " + root.title;
                 clicked => root.reset();
             }
         }
@@ -481,24 +525,11 @@ export component AppListSection inherits VerticalLayout {
                         horizontal-alignment: center;
                     }
 
-                    for exe in root.running-apps : Rectangle {
-                        height: 28px;
-                        border-radius: 4px;
-                        background: ta.has-hover ? UITheme.hover : transparent;
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            Text {
-                                text: exe;
-                                font-size: 12px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                        ta := TouchArea {
-                            clicked => root.add(exe);
-                        }
+                    for exe in root.running-apps : GhostButton {
+                        text: exe;
+                        label: "Thêm " + exe;
+                        list-item: true;
+                        clicked => root.add(exe);
                     }
                 }
             }

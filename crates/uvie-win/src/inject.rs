@@ -3,7 +3,7 @@
 //!
 //! Every injected event is marked with `UVIE_EXTRA_INFO` in `dwExtraInfo`
 //! *and* arrives back through our hook with `LLKHF_INJECTED` set, so echoes
-//! are reliably identified by the dispatcher.
+//! are reliably identified by the keyboard hook.
 
 use uvie_core::dispatcher::InputAction;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -17,6 +17,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 /// injected input from VNC/RDP/automation still composes normally.
 pub(crate) const UVIE_EXTRA_INFO: usize = 0x5556_4945; // "UVIE"
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Complete,
+    Blocked,
+    Partial,
+}
+
 /// Execute a dispatch plan.
 ///
 /// `chromium_mode` enables the select-and-overwrite workaround uvie-mac
@@ -26,24 +33,66 @@ pub(crate) const UVIE_EXTRA_INFO: usize = 0x5556_4945; // "UVIE"
 /// following `Text` action overwrites the selection. When no text follows,
 /// a single `Delete` removes the selection. `ForwardDelete(n)` mirrors it
 /// with `Shift+Right × n` + `Delete`.
-pub fn inject(plan: &[InputAction], chromium_mode: bool) {
-    let inputs = build_inputs(plan, chromium_mode, shift_held());
-    if inputs.is_empty() {
-        return;
+pub fn inject(plan: &[InputAction], chromium_mode: bool) -> Delivery {
+    // An absorbed modifier can intentionally have no visible output.
+    if plan.is_empty() {
+        return Delivery::Complete;
     }
-    unsafe {
-        // SendInput may insert fewer events than requested (input can be
-        // blocked by another thread); retry the remainder so a truncated
-        // plan can't silently drop output.
-        let mut sent = 0;
-        while sent < inputs.len() {
-            let n = SendInput(&inputs[sent..], std::mem::size_of::<INPUT>() as i32);
-            if n == 0 {
-                break;
+    let inputs = build_inputs(plan, chromium_mode, shift_held());
+    send_all(&inputs, |batch| unsafe {
+        SendInput(batch, std::mem::size_of::<INPUT>() as i32)
+    })
+}
+
+fn send_all(inputs: &[INPUT], mut send: impl FnMut(&[INPUT]) -> u32) -> Delivery {
+    let mut sent = 0;
+    while sent < inputs.len() {
+        let n = send(&inputs[sent..]);
+        if n == 0 {
+            if sent == 0 {
+                return Delivery::Blocked;
             }
-            sent += n as usize;
+            // Never replay an edit after partial delivery. Try once to
+            // release the interrupted tap and restore the user's Shift.
+            let cleanup = balance_keys(&inputs[..sent]);
+            if !cleanup.is_empty() {
+                send(&cleanup);
+            }
+            return Delivery::Partial;
+        }
+        sent += n as usize;
+    }
+    Delivery::Complete
+}
+
+fn balance_keys(sent: &[INPUT]) -> Vec<INPUT> {
+    // build_inputs emits adjacent down/up pairs except for Shift, whose
+    // transitions alternate from the original physical state.
+    let mut cleanup = Vec::with_capacity(2);
+    let mut shift = None;
+    for input in sent {
+        // All INPUTs in this plan were constructed by key_input.
+        let key = unsafe { input.Anonymous.ki };
+        if key.wVk.0 == VK_SHIFT.0 {
+            shift = if shift.is_none() {
+                Some(key.dwFlags)
+            } else {
+                None
+            };
+        } else if key.dwFlags.0 & KEYEVENTF_KEYUP.0 == 0 {
+            cleanup.push(key_input(key.wVk, key.wScan, key.dwFlags | KEYEVENTF_KEYUP));
+        } else {
+            cleanup.pop();
         }
     }
+    if let Some(flags) = shift {
+        cleanup.push(key_input(
+            VK_SHIFT,
+            0,
+            KEYBD_EVENT_FLAGS(flags.0 ^ KEYEVENTF_KEYUP.0),
+        ));
+    }
+    cleanup
 }
 
 /// Whether the user is physically holding Shift right now. Injected
@@ -195,6 +244,63 @@ mod tests {
     const LF: u16 = VK_LEFT.0;
     const RT: u16 = VK_RIGHT.0;
     const DEL: u16 = VK_DELETE.0;
+
+    #[test]
+    fn delivery_distinguishes_an_absorbed_key_from_a_blocked_rewrite() {
+        assert_eq!(inject(&[], false), Delivery::Complete);
+        let inputs = build_inputs(&[InputAction::Text("x".into())], false, false);
+        assert_eq!(send_all(&inputs, |_| 0), Delivery::Blocked);
+        let mut accepted = [1, 0].into_iter();
+        assert_eq!(
+            send_all(&inputs, |_| accepted.next().unwrap_or(0)),
+            Delivery::Partial
+        );
+    }
+
+    #[test]
+    fn partial_selection_balances_keys_without_replaying_edits() {
+        for (chromium, physical_shift, vk) in [(true, false, RT), (false, true, DEL)] {
+            let inputs = build_inputs(&[InputAction::ForwardDelete(1)], chromium, physical_shift);
+            let mut calls = 0;
+            let mut delivered = Vec::new();
+            let status = send_all(&inputs, |batch| {
+                calls += 1;
+                let count = match calls {
+                    1 => 2,
+                    2 => 0,
+                    _ => batch.len(),
+                };
+                delivered.extend(k(&batch[..count]));
+                count as u32
+            });
+            assert_eq!(status, Delivery::Partial);
+            assert_eq!(
+                delivered,
+                [
+                    (SH, 0, if physical_shift { UP } else { 0 }),
+                    (vk, 0, 0),
+                    (vk, 0, UP),
+                    (SH, 0, if physical_shift { 0 } else { UP }),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn retry_sends_only_the_unsent_suffix() {
+        let inputs = build_inputs(
+            &[InputAction::Backspace(1), InputAction::Text("a".into())],
+            false,
+            false,
+        );
+        let mut delivered = Vec::new();
+        let status = send_all(&inputs, |batch| {
+            delivered.extend(k(&batch[..1]));
+            1
+        });
+        assert_eq!(status, Delivery::Complete);
+        assert_eq!(delivered, k(&inputs));
+    }
 
     #[test]
     fn normal_mode_uses_plain_backspaces() {

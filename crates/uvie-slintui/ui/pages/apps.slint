@@ -4,7 +4,7 @@ import { AppListSection, Pane } from "../widgets.slint";
 
 export component AppsPane inherits Pane {
     title: "Ứng dụng";
-    subtitle: "Quản lý app loại trừ và tương thích gõ";
+    subtitle: "Chọn ứng dụng bỏ qua hoặc cần cách gõ riêng";
 
     in property <[string]> excluded-apps;
     in property <[string]> chromium-apps;
@@ -31,7 +31,7 @@ export component AppsPane inherits Pane {
 
     AppListSection {
         title: "CHROMIUM / TRÌNH DUYỆT";
-        desc: "Nếu gõ trong trình duyệt Chromium bị lỗi (mất ký tự, nhân đôi), thêm app vào danh sách này — UVie sẽ chọn-và-gõ-đè thay vì xoá lùi";
+        desc: "Nếu trình duyệt làm mất hoặc lặp chữ, thêm vào đây để UVie bôi chọn rồi ghi đè thay vì xoá lùi.";
         items: root.chromium-apps;
         running-apps: root.running-apps;
         add(exe) => root.add-chromium(exe);

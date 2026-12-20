@@ -12,7 +12,7 @@
 //! fix is running uvie-win elevated (manifest `requireAdministrator`) or the
 //! UIAccess + signed-binary route — tracked in the roadmap.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use uvie_core::keys::{KeyEvent, KeyKind};
 use windows::core::PCWSTR;
@@ -27,7 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, SetWindowsHookExW,
     UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 type KeyHandler = RefCell<Option<Box<dyn FnMut(KeyEvent) -> bool>>>;
@@ -36,6 +36,7 @@ thread_local! {
     /// The per-thread key handler installed by `App`. The LL hook proc runs
     /// on the same thread that pumps messages, so a thread_local is sound.
     static HANDLER: KeyHandler = const { RefCell::new(None) };
+    static HELD_TOGGLE: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 pub struct KeyboardHook(HHOOK);
@@ -61,15 +62,32 @@ impl Drop for KeyboardHook {
             let _ = UnhookWindowsHookEx(self.0);
         }
         HANDLER.with(|h| *h.borrow_mut() = None);
+        HELD_TOGGLE.set(None);
     }
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let msg = wparam.0 as u32;
-        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        if own_input(k) {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+        if msg == WM_KEYUP || msg == WM_SYSKEYUP {
+            if HELD_TOGGLE.get() == Some(k.vkCode) {
+                HELD_TOGGLE.set(None);
+            }
+        } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            // MOD_NOREPEAT stops WM_HOTKEY, not raw repeats after Ctrl
+            // or Shift was released. Do not feed those to the engine.
+            if HELD_TOGGLE.get() == Some(k.vkCode) {
+                return LRESULT(1);
+            }
             let event = translate(k);
+            if crate::tray::matches_hotkey(k.vkCode, &event) {
+                HELD_TOGGLE.set(Some(k.vkCode));
+                return CallNextHookEx(None, code, wparam, lparam);
+            }
             let consume = HANDLER
                 .try_with(|h| match h.try_borrow_mut() {
                     Ok(mut g) => g.as_mut().map(|f| f(event)).unwrap_or(false),
@@ -93,22 +111,12 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(vk.0 as i32) & 0x8000u16 as i16 != 0 }
 }
 
-fn translate(k: &KBDLLHOOKSTRUCT) -> KeyEvent {
-    // Only treat *our own* SendInput echoes as injected — injected
-    // keystrokes from VNC/RDP/automation must still compose. Echoes skip
-    // translation entirely: the dispatcher drops them anyway, and unicode
-    // echoes carry garbage scan codes (UTF-16 units, vkCode 0).
-    if k.flags.contains(LLKHF_INJECTED) && k.dwExtraInfo == crate::inject::UVIE_EXTRA_INFO {
-        return KeyEvent {
-            kind: KeyKind::Other,
-            ctrl: false,
-            alt: false,
-            shift: false,
-            win: false,
-            injected: true,
-        };
-    }
+fn own_input(k: &KBDLLHOOKSTRUCT) -> bool {
+    // Only skip our own echoes. Remote and accessibility input still composes.
+    k.flags.contains(LLKHF_INJECTED) && k.dwExtraInfo == crate::inject::UVIE_EXTRA_INFO
+}
 
+fn translate(k: &KBDLLHOOKSTRUCT) -> KeyEvent {
     let vk = VIRTUAL_KEY(k.vkCode as u16);
     let ctrl = key_down(VK_CONTROL);
     let alt = k.flags.contains(LLKHF_ALTDOWN) || key_down(VK_MENU);

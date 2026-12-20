@@ -28,11 +28,13 @@ struct State {
 }
 
 impl State {
-    fn save_settings(&self) {
-        let _ = self.settings.borrow().save(&self.settings_path);
+    fn save_settings(&self, win: &SettingsWindow) {
+        let result = self.settings.borrow().save(&self.settings_path);
+        win.set_settings_save_error(result.is_err());
     }
-    fn save_macros(&self) {
-        let _ = self.macros.borrow().save(&self.macros_path);
+    fn save_macros(&self, win: &SettingsWindow) {
+        let result = self.macros.borrow().save(&self.macros_path);
+        win.set_macros_save_error(result.is_err());
     }
 }
 
@@ -82,6 +84,9 @@ fn run(
 
     // -- populate initial values ------------------------------------------
     win.set_version(env!("CARGO_PKG_VERSION").into());
+    let shortcuts = hotkey_choices(&state.settings.borrow().hotkey);
+    let labels: Vec<_> = shortcuts.iter().map(hotkey_label).collect();
+    win.set_hotkey_choices(strings_model(&labels));
     {
         let s = state.settings.borrow();
         win.set_enabled(s.enabled);
@@ -104,7 +109,8 @@ fn run(
         win.set_modern_orthography(s.modern_orthography);
         win.set_quick_telex(s.quick_telex);
         win.set_quick_start(s.quick_start);
-        win.set_hotkey_label(hotkey_label(&s.hotkey).into());
+        let index = shortcuts.iter().position(|h| h == &s.hotkey).unwrap_or(0);
+        win.set_hotkey_index(index as i32);
     }
     refresh_models(&win, &state);
 
@@ -138,9 +144,24 @@ fn run(
                 s.modern_orthography = win.get_modern_orthography();
                 s.quick_telex = win.get_quick_telex();
                 s.quick_start = win.get_quick_start();
-                win.set_hotkey_label(hotkey_label(&s.hotkey).into());
+                if let Some(hotkey) = shortcuts.get(win.get_hotkey_index() as usize) {
+                    s.hotkey = hotkey.clone();
+                }
             }
-            state.save_settings();
+            state.save_settings(&win);
+        });
+    }
+    {
+        let win = win.as_weak();
+        let state = state.clone();
+        win.unwrap().on_retry_save(move || {
+            let win = win.unwrap();
+            if win.get_settings_save_error() {
+                state.save_settings(&win);
+            }
+            if win.get_macros_save_error() {
+                state.save_macros(&win);
+            }
         });
     }
     {
@@ -151,8 +172,9 @@ fn run(
             let expansion = expansion.trim().to_string();
             if !trigger.is_empty() && !expansion.is_empty() {
                 state.macros.borrow_mut().add(trigger, expansion);
-                state.save_macros();
-                refresh_models(&win.unwrap(), &state);
+                let win = win.unwrap();
+                state.save_macros(&win);
+                refresh_models(&win, &state);
             }
         });
     }
@@ -161,8 +183,9 @@ fn run(
         let state = state.clone();
         win.unwrap().on_remove_macro(move |trigger| {
             state.macros.borrow_mut().remove(&trigger);
-            state.save_macros();
-            refresh_models(&win.unwrap(), &state);
+            let win = win.unwrap();
+            state.save_macros(&win);
+            refresh_models(&win, &state);
         });
     }
 
@@ -256,8 +279,9 @@ fn wire_app_list(
                         set(&mut s, apps);
                     }
                 }
-                state.save_settings();
-                refresh_models(&win.unwrap(), &state);
+                let win = win.unwrap();
+                state.save_settings(&win);
+                refresh_models(&win, &state);
             }
         }
     };
@@ -271,8 +295,9 @@ fn wire_app_list(
                 apps.retain(|a| a != exe.as_str());
                 set(&mut s, apps);
             }
-            state.save_settings();
-            refresh_models(&win.unwrap(), &state);
+            let win = win.unwrap();
+            state.save_settings(&win);
+            refresh_models(&win, &state);
         }
     };
     let reset = {
@@ -283,8 +308,9 @@ fn wire_app_list(
                 let mut s = state.settings.borrow_mut();
                 set(&mut s, defaults.clone());
             }
-            state.save_settings();
-            refresh_models(&win.unwrap(), &state);
+            let win = win.unwrap();
+            state.save_settings(&win);
+            refresh_models(&win, &state);
         }
     };
 
@@ -324,6 +350,31 @@ fn refresh_models(win: &SettingsWindow, state: &Rc<State>) {
 fn strings_model(items: &[String]) -> slint::ModelRc<slint::SharedString> {
     let v: Vec<slint::SharedString> = items.iter().map(|s| s.as_str().into()).collect();
     std::rc::Rc::new(slint::VecModel::from(v)).into()
+}
+
+fn hotkey_choices(current: &Hotkey) -> Vec<Hotkey> {
+    let mut choices = vec![
+        Hotkey::default(),
+        Hotkey {
+            alt: true,
+            shift: false,
+            ..Hotkey::default()
+        },
+        Hotkey {
+            shift: false,
+            vk: 0x20, // Space
+            ..Hotkey::default()
+        },
+        Hotkey {
+            vk: 0x20,
+            ..Hotkey::default()
+        },
+    ];
+    // A custom binding from settings.json must survive unrelated UI edits.
+    if !choices.contains(current) {
+        choices.push(current.clone());
+    }
+    choices
 }
 
 /// Human-readable hotkey label for the General pane ("Ctrl + Shift + Z").

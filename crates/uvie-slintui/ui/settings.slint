@@ -11,7 +11,7 @@ import { MacroPane } from "pages/macro.slint";
 import { AppsPane } from "pages/apps.slint";
 import { AdvancedPane } from "pages/advanced.slint";
 import { AboutPane } from "pages/about.slint";
-import { Palette } from "std-widgets.slint";
+import { Button, Palette } from "std-widgets.slint";
 
 export component SettingsWindow inherits Window {
     title: "UVie for Windows";
@@ -45,7 +45,11 @@ export component SettingsWindow inherits Window {
     in property <[string]> chromium-apps;
     in property <[string]> running-apps;
     in property <string> version;
-    in property <string> hotkey-label;
+    in property <[string]> hotkey-choices;
+    in-out property <int> hotkey-index;
+    in property <bool> settings-save-error;
+    in property <bool> macros-save-error;
+    callback retry-save();
 
     // Any settings-field change → read all props and persist.
     callback save-settings();
@@ -162,6 +166,22 @@ export component SettingsWindow inherits Window {
 
                 Rectangle { vertical-stretch: 1; }
 
+                if root.settings-save-error || root.macros-save-error: VerticalLayout {
+                    padding: 14px;
+                    spacing: 6px;
+                    Text {
+                        color: Palette.foreground;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        text: root.settings-save-error && root.macros-save-error ? "Không lưu được cài đặt và macro."
+                            : root.settings-save-error ? "Không lưu được cài đặt." : "Không lưu được macro.";
+                    }
+                    Button {
+                        text: "Thử lưu lại";
+                        clicked => root.retry-save();
+                    }
+                }
+
                 // Version footer.
                 VerticalLayout {
                     padding-left: 16px;
@@ -183,43 +203,32 @@ export component SettingsWindow inherits Window {
         }
 
         // ---- content --------------------------------------------------------
-        // All panes stay rendered; the selected one sits at z:2 above a
-        // TouchArea blocker (z:1) that eats clicks falling through its
-        // empty areas onto the hidden panes (z:0). No transitions — pane
-        // switches are instant.
+        // Keep unfinished edits, but omit hidden pages from focus and painting.
         Rectangle {
             clip: true;
 
-            TouchArea {
-                z: 1;
-                width: 100%;
-                height: 100%;
-            }
-
             GeneralPane {
-                z: root.nav-index == 0 ? 2 : 0;
-                opacity: root.nav-index == 0 ? 1 : 0;
+                visible: root.nav-index == 0;
                 ime-enabled <=> root.enabled;
                 input-method-index <=> root.input-method-index;
                 scheme-index <=> root.scheme-index;
                 per-app-language <=> root.per-app-language;
                 english-override <=> root.english-override;
                 launch-at-login <=> root.launch-at-login;
-                hotkey-label: root.hotkey-label;
+                hotkey-choices: root.hotkey-choices;
+                hotkey-index <=> root.hotkey-index;
                 save-settings => root.save-settings();
             }
 
             KeyboardPane {
-                z: root.nav-index == 1 ? 2 : 0;
-                opacity: root.nav-index == 1 ? 1 : 0;
+                visible: root.nav-index == 1;
                 relaxed-coda <=> root.relaxed-coda;
                 auto-capitalize <=> root.auto-capitalize;
                 save-settings => root.save-settings();
             }
 
             MacroPane {
-                z: root.nav-index == 2 ? 2 : 0;
-                opacity: root.nav-index == 2 ? 1 : 0;
+                visible: root.nav-index == 2;
                 macro-enabled <=> root.macro-enabled;
                 macros: root.macros;
                 save-settings => root.save-settings();
@@ -228,8 +237,7 @@ export component SettingsWindow inherits Window {
             }
 
             AppsPane {
-                z: root.nav-index == 3 ? 2 : 0;
-                opacity: root.nav-index == 3 ? 1 : 0;
+                visible: root.nav-index == 3;
                 excluded-apps: root.excluded-apps;
                 chromium-apps: root.chromium-apps;
                 running-apps: root.running-apps;
@@ -243,8 +251,7 @@ export component SettingsWindow inherits Window {
             }
 
             AdvancedPane {
-                z: root.nav-index == 4 ? 2 : 0;
-                opacity: root.nav-index == 4 ? 1 : 0;
+                visible: root.nav-index == 4;
                 modern-orthography <=> root.modern-orthography;
                 quick-telex <=> root.quick-telex;
                 quick-start <=> root.quick-start;
@@ -252,8 +259,7 @@ export component SettingsWindow inherits Window {
             }
 
             AboutPane {
-                z: root.nav-index == 5 ? 2 : 0;
-                opacity: root.nav-index == 5 ? 1 : 0;
+                visible: root.nav-index == 5;
                 version: root.version;
                 open-url(u) => root.open-url(u);
             }
