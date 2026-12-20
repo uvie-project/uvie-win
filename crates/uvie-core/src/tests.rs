@@ -211,16 +211,20 @@ fn apply(screen: &mut String, plan: &[InputAction]) {
 /// screen, passed keys append themselves.
 fn replay(d: &mut Dispatcher, text: &str) -> String {
     let mut screen = String::new();
+    replay_into(d, text, &mut screen);
+    screen
+}
+
+fn replay_into(d: &mut Dispatcher, text: &str, screen: &mut String) {
     for ch in text.chars() {
         match d.handle(KeyEvent::char(ch), &Context::default()) {
             Dispatch::Pass(plan) => {
-                apply(&mut screen, &plan);
+                apply(screen, &plan);
                 screen.push(ch);
             }
-            Dispatch::Consume(plan) => apply(&mut screen, &plan),
+            Dispatch::Consume(plan) => apply(screen, &plan),
         }
     }
-    screen
 }
 
 fn type_text(d: &mut Dispatcher, text: &str) {
@@ -268,6 +272,48 @@ fn engine_vni_vector() {
     d.session.set_input_method(InputMethod::Vni);
     // VNI: 6 = circumflex, 5 = nặng (per uvie-rs tests: a6→â, a5→ạ).
     assert_eq!(replay(&mut d, "vie65t "), "việt ");
+}
+
+#[test]
+fn engine_switching_language_drops_composition() {
+    let mut d = dispatcher();
+    assert_eq!(replay(&mut d, "viee"), "viê");
+    d.set_language(InputLanguage::English);
+    assert!(!d.session.is_composing());
+    assert_eq!(replay(&mut d, "as"), "as");
+    d.set_language(InputLanguage::Vietnamese);
+    assert_eq!(replay(&mut d, "as "), "á ");
+    d.session.set_input_method(InputMethod::Vni);
+    assert_eq!(replay(&mut d, "tieng61 Viet65 "), "tiếng Việt ");
+}
+
+#[test]
+fn engine_vni_backspace_and_retype() {
+    let mut d = dispatcher();
+    d.session.set_input_method(InputMethod::Vni);
+    let mut screen = replay(&mut d, "vie6t");
+    assert_eq!(screen, "viêt");
+    let plan = expect_consume(d.handle(KeyEvent::backspace(), &Context::default()));
+    apply(&mut screen, &plan);
+    assert_eq!(screen, "viê");
+    replay_into(&mut d, "t5 ", &mut screen);
+    assert_eq!(screen, "việt ");
+}
+
+#[test]
+#[ignore = "requires a release containing uvie-rs 1f9d96e"]
+fn engine_vni_tone_before_circumflex() {
+    let mut d = dispatcher();
+    d.session.set_input_method(InputMethod::Vni);
+    assert_eq!(replay(&mut d, "tieng16 Viet56 "), "tiếng Việt ");
+}
+
+#[test]
+#[ignore = "requires a release containing uvie-rs 1f9d96e"]
+fn engine_vni_tone_before_horn() {
+    let mut d = dispatcher();
+    d.session.set_input_method(InputMethod::Vni);
+    assert_eq!(replay(&mut d, "duoc957 "), "được ");
 }
 
 #[test]

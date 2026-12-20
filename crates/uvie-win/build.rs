@@ -10,6 +10,8 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=app.rc");
+    println!("cargo:rerun-if-changed=assets/tray-v.ico");
+    println!("cargo:rerun-if-changed=assets/tray-e.ico");
     println!("cargo:rerun-if-changed=app.manifest");
 
     let version = env!("CARGO_PKG_VERSION");

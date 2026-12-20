@@ -94,7 +94,10 @@ Produces `dist\uvie-win-<version>-x64-setup.exe` - a per-user installer
 ./target/release/uvie-win.exe
 ```
 
-A tray icon appears. Type Telex (e.g. `vieetj` → `việt`) anywhere.
+The tray shows **V** for Vietnamese or **E** for English passthrough.
+Click once to switch immediately. Disabled input, excluded apps and
+non-Latin layouts stay on **E** without changing the saved preference.
+Type Telex (e.g. `vieetj` → `việt`) in Vietnamese mode.
 Right-click the tray icon to toggle Vi/En, open settings, or quit - or
 press `Ctrl+Shift+Z` anywhere to toggle Vi/En.
 
